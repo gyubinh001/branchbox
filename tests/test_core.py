@@ -181,6 +181,16 @@ def test_state_survives_a_restart(cluster, tmp_path):
     assert again.store.get_template()["point"] == engine.store.get_template()["point"]
 
 
+def test_destroy_keeps_points_another_box_still_uses(cluster, engine):
+    parent = engine.create_box(name="alpha")
+    child = engine.fork_box(parent["id"], name="beta")
+    branch_point = child["points"][0]["id"]
+    engine.destroy(parent["id"])
+    assert branch_point in cluster.points  # the child still forks from it
+    engine.destroy(child["id"])
+    assert branch_point not in cluster.points  # last reference gone: removed with the child
+
+
 def test_orphans_lists_machines_labelled_for_forgotten_boxes(cluster, engine):
     box = engine.create_box(name="alpha")
     # simulate a crash after the machine was made and before the store knew it

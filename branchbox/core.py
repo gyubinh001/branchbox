@@ -615,16 +615,24 @@ class Engine:
         box = self._box(box_id)
         removed_points: list[str] = []
         self._stop_and_remove(box["machine"], disks="all")
+        candidates = list(dict.fromkeys(rec["id"] for rec in box.get("points", [])))
+        self.store.drop_box(box["id"])
         if purge_points:
-            for rec in box.get("points", []):
-                if not rec.get("owned"):
-                    continue  # the template's base point and a parent's points are shared
+            # A point is kept if the template or another box's timeline still
+            # points at it (a fork's base is the parent's branch point).
+            template_point = (self.store.get_template() or {}).get("point")
+            still_used: set[str] = set()
+            for other in self.store.boxes().values():
+                for rec in other.get("points", []):
+                    still_used.add(rec["id"])
+            for pid in candidates:
+                if pid == template_point or pid in still_used:
+                    continue
                 try:
-                    self.client.point.remove(rec["id"])
-                    removed_points.append(rec["id"])
+                    self.client.point.remove(pid)
+                    removed_points.append(pid)
                 except virtax.Missing:
                     pass
-        self.store.drop_box(box["id"])
         self.metrics.inc("branchbox_destroyed_total")
         self.metrics.gauge("branchbox_boxes", len(self.store.boxes()))
         return {"box": box["id"], "removed_points": removed_points, "machine": box["machine"]}
