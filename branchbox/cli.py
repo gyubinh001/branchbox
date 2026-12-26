@@ -158,8 +158,10 @@ def cmd_run(engine: Engine, args: argparse.Namespace) -> int:
 
 def cmd_snapshot(engine: Engine, args: argparse.Namespace) -> int:
     res = engine.snapshot(args.box, label=args.label)
-    _print(json.dumps(res, indent=2, default=str) if args.json else
-           f"snapshot point {res['point']['id']} took {res['point'].get('ms', 0)} ms", args.json)
+    if args.json:
+        _print(res, True)
+    else:
+        print(f"snapshot point {res['point']['id']} took {res['point'].get('ms', 0)} ms")
     return 0
 
 
@@ -186,20 +188,28 @@ def cmd_rewind(engine: Engine, args: argparse.Namespace) -> int:
 
 def cmd_sleep(engine: Engine, args: argparse.Namespace) -> int:
     res = engine.sleep(args.box)
-    _print(f"slept {res['box']} in {res['ms']} ms" if not args.json else json.dumps(res, indent=2), args.json)
+    if args.json:
+        _print(res, True)
+    else:
+        print(f"slept {res['box']} in {res['ms']} ms")
     return 0
 
 
 def cmd_wake(engine: Engine, args: argparse.Namespace) -> int:
     res = engine.wake(args.box)
-    _print(f"woke {res['box']} in {res['ms']} ms" if not args.json else json.dumps(res, indent=2), args.json)
+    if args.json:
+        _print(res, True)
+    else:
+        print(f"woke {res['box']} in {res['ms']} ms")
     return 0
 
 
 def cmd_destroy(engine: Engine, args: argparse.Namespace) -> int:
     res = engine.destroy(args.box, purge_points=not args.keep_points)
-    _print(f"destroyed {res['box']} (removed {len(res['removed_points'])} points)" if not args.json
-           else json.dumps(res, indent=2), args.json)
+    if args.json:
+        _print(res, True)
+    else:
+        print(f"destroyed {res['box']} (removed {len(res['removed_points'])} points)")
     return 0
 
 
@@ -209,9 +219,11 @@ def cmd_orphans(engine: Engine, args: argparse.Namespace) -> int:
         removed = engine.prune_orphans()
         print(f"removed {len(removed)} orphan machine(s)")
         return 0
-    _print(json.dumps(orphans, indent=2) if args.json else
-           ("no orphans" if not orphans else "\n".join(f"{o['machine']}  box={o['box']}  {o['name']}" for o in orphans)),
-           args.json)
+    if args.json:
+        _print(orphans, True)
+    else:
+        print("no orphans" if not orphans else
+              "\n".join(f"{o['machine']}  box={o['box']}  {o['name']}" for o in orphans))
     return 0
 
 
