@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "branchbox"
+version = "0.1.0"
+description = "Branchable, transactional sandboxes for AI agents on Virtax"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["virtax>=0.1.19"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+bb = "branchbox.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["branchbox*"]
