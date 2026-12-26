@@ -92,7 +92,7 @@ Details that the code cares about (all documented Virtax behaviour):
 ### What is new during the hackathon
 
 Everything here: `branchbox/` (engine, store, HTTP service, dashboard, CLI,
-metrics), `tests/` (16 unit tests against an in-memory fake control plane),
+metrics), `tests/` (17 unit tests against an in-memory fake control plane),
 `scripts/`. No earlier code was used; the only dependencies are `virtax` (PyPI)
 and the Python standard library.
 
@@ -162,7 +162,7 @@ branchbox/
   cli.py      `bb` command line
 tests/
   fake_virtax.py  in-memory stand-in for virtax.Client (machines, points, disks, networks, exec)
-  test_core.py    14 tests: template, fork, txn commit/rollback, rewind, snapshot, fork lineage, sleep/wake, auto-wake, destroy/shared points, capture-conflict retry, restart, orphans
+  test_core.py    15 tests: template, fork, txn commit/rollback, non-transactional run, rewind, snapshot, fork lineage, sleep/wake, auto-wake, destroy/shared points, capture-conflict retry, restart, orphans, store refresh from another process
   test_service.py 2 tests: dashboard/health, full lifecycle over HTTP + metrics
 scripts/
   live_test.sh    the same lifecycle against a real Virtax cluster
@@ -181,7 +181,7 @@ machines labelled `branchbox.box=…` that the store no longer knows.
 ## Testing
 
 ```bash
-cd branchbox && python3 -m pytest -q            # 16 unit tests, no cluster needed
+cd branchbox && python3 -m pytest -q            # 17 unit tests, no cluster needed
 scripts/live_test.sh                              # end-to-end against VIRTAX_API / VIRTAX_API_KEY
 ```
 
