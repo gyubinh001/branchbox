@@ -11,7 +11,7 @@ garbage behind — and the sandbox is poisoned: retrying means starting a fresh
 machine and rebuilding its state. And trying two fixes in parallel means two
 full environments.
 
-**Demo video (1:41): [`docs/demo.mp4`](docs/demo.mp4)** — a terminal replay of a real run on the
+**Demo video (1:41): https://youtu.be/8pkXXd5nZAU (unlisted) — also in the repo: [`docs/demo.mp4`](docs/demo.mp4)** — a terminal replay of a real run on the
 hackathon cluster, plus the live dashboard and how each step maps to Virtax.
 
 ![Branchbox dashboard](docs/dashboard.png)
