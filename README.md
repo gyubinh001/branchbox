@@ -11,6 +11,12 @@ garbage behind — and the sandbox is poisoned: retrying means starting a fresh
 machine and rebuilding its state. And trying two fixes in parallel means two
 full environments.
 
+**Demo video (1:41): [`docs/demo.mp4`](docs/demo.mp4)** — a terminal replay of a real run on the
+hackathon cluster, plus the live dashboard and how each step maps to Virtax.
+
+![Branchbox dashboard](docs/dashboard.png)
+
+
 Branchbox makes sandbox state **branchable and transactional** by building every
 operation from four Virtax primitives — a point (snapshot with memory), a
 copy-on-write disk copy, a machine started from a point, and hibernation:
