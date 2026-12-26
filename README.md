@@ -251,6 +251,49 @@ lock per box) and that a bigger host can fan out with the same command
 host; a faster host and more vCPUs make them smaller. Nothing in Branchbox waits
 on boot: every fork resumes the template point's memory.)
 
+### A multi-core host (8 vCPU / 32 GiB)
+
+The same cluster and the same Branchbox on a larger boxd machine — single-node
+Virtax 0.1.21 on **8 vCPU / 32 GiB, nested KVM, kernel 6.18.0-boxd6** (template
+image `mirror.gcr.io/library/alpine:3.20`; see the note below on docker.io).
+
+| Step | Time (`bb bench --rounds 3`) |
+| --- | --- |
+| fork a new box from the template point | 125.9 ms (template point prepared in 2.44 s) |
+| capture a point | 73.3–103.5 ms (median 92.7) |
+| transactional run, success | 97.3–148.1 ms (median 141.1) |
+| rollback (fork from checkpoint + remove damaged machine) | 257.4–301.6 ms (median 267.4) |
+| rewind to a point | 245.6 ms |
+| hibernate / wake | 252.3 ms / 130.8 ms |
+
+`bb bench --parallel 4 --rounds 2` — 4 boxes at once, 12 transactional commands
+(8 committed, 4 rolled back):
+
+| Step | Wall time | Per box |
+| --- | --- | --- |
+| create 4 boxes in parallel | 302.6 ms | 169.5–300.0 ms |
+| 12 transactional commands in parallel | 1,012.7 ms → 11.85 ops/s | ok 124.6–221.9 ms (median 172.1), rollback 303.9–461.2 ms |
+| destroy 4 boxes in parallel | 377.5 ms | |
+
+`bb bench --parallel 8 --rounds 1` — 8 boxes at once, 16 transactional commands:
+
+| Step | Wall time | Per box |
+| --- | --- | --- |
+| create 8 boxes in parallel | 377.2 ms | 158.1–365.1 ms |
+| 16 transactional commands in parallel | 1,492.5 ms → 10.72 ops/s | ok 251.1–401.3 ms, rollback 562.8–775.0 ms |
+| destroy 8 boxes in parallel | 557.1 ms | |
+
+On a host with spare vCPUs the boxes really do run side by side: 4 boxes keep
+11.85 ops/s and 8 boxes 10.72 ops/s, where the single vCPU host managed 3.33
+ops/s with 2. (Every timing in this section is from `bb bench` on that host,
+2026-12-26.)
+
+Note on registries: the worker pulls the template image when the first box is
+made. If docker.io answers `TOOMANYREQUESTS` (anonymous pull limit), the worker
+retries with back-off and the first `bb new` waits; pointing `BRANCHBOX_IMAGE`
+at a mirror such as `mirror.gcr.io/library/alpine:3.20` pulls the same image
+at once.
+
 ---
 
 ## Limitations and next steps
