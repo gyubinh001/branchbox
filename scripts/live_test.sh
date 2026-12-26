@@ -13,6 +13,10 @@ command -v jq >/dev/null || fail "jq is required"
 echo "== template"
 bb template | sed 's/^/  /' || fail "template"
 
+# Count boxes that were already there (a shared cluster may have some) so the
+# final check only says this test cleaned up after itself.
+BEFORE=$(bb --json ls | jq 'length') || fail "ls"
+
 echo "== new box"
 B=$(bb --json new live-test | jq -r .id) || fail "new"
 [ -n "$B" ] && [ "$B" != "null" ] || fail "new returned no id"
@@ -73,7 +77,7 @@ bb destroy "$C" || fail "destroy child"
 bb destroy "$B" || fail "destroy parent"
 trap - EXIT
 LEFT=$(bb --json ls | jq 'length')
-[ "$LEFT" = "0" ] || fail "$LEFT boxes left after destroy"
-ok "no boxes left"
+[ "$LEFT" = "$BEFORE" ] || fail "$LEFT boxes left after destroy (was $BEFORE before the test)"
+ok "no boxes left behind ($LEFT before, $LEFT after)"
 
 echo "ALL LIVE CHECKS PASSED"
