@@ -200,3 +200,13 @@ def test_orphans_lists_machines_labelled_for_forgotten_boxes(cluster, engine):
     removed = engine.prune_orphans()
     assert removed == [box["machine"]]
     assert box["machine"] not in cluster.machines
+
+
+def test_store_sees_changes_written_by_another_process(cluster, tmp_path):
+    path = tmp_path / "state.json"
+    a = Engine(cluster, Store(path))
+    b = Engine(cluster, Store(path))
+    box = a.create_box(name="alpha")
+    # b was loaded before the box existed; a refresh picks it up
+    assert b.get_box(box["id"])["name"] == "alpha"
+    assert [x["id"] for x in b.list_boxes()] == [box["id"]]

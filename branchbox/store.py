@@ -35,8 +35,23 @@ class Store:
         self.path = Path(path) if path else None
         self.lock = threading.RLock()
         self._data: dict[str, Any] = _empty()
+        self._mtime: int | None = None
         if self.path and self.path.exists():
             self._data = self._read(self.path)
+            self._mtime = self.path.stat().st_mtime_ns
+
+    def refresh(self) -> None:
+        """Re-read the file if another process (another ``bb`` call) changed it."""
+        if not self.path:
+            return
+        with self.lock:
+            try:
+                mtime = self.path.stat().st_mtime_ns
+            except FileNotFoundError:
+                return
+            if self._mtime != mtime:
+                self._data = self._read(self.path)
+                self._mtime = mtime
 
     # -- io -----------------------------------------------------------------
     @staticmethod
@@ -60,6 +75,7 @@ class Store:
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(tmp, self.path)
+            self._mtime = self.path.stat().st_mtime_ns
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)

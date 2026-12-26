@@ -119,6 +119,7 @@ class Engine:
         return net_id
 
     def _box(self, box_id: str) -> dict[str, Any]:
+        self.store.refresh()
         box = self.store.box(box_id)
         if box is None:
             # allow a unique prefix
@@ -253,6 +254,7 @@ class Engine:
     # ----------------------------------------------------------------- template
     def ensure_template(self, *, rebuild: bool = False) -> dict[str, Any]:
         """Make sure the base point every box starts from exists."""
+        self.store.refresh()
         tpl = self.store.get_template()
         if tpl and not rebuild:
             return tpl
@@ -302,6 +304,7 @@ class Engine:
 
     # -------------------------------------------------------------------- boxes
     def _new_box_id(self) -> str:
+        self.store.refresh()
         while True:
             box_id = "bx_" + secrets.token_hex(4)
             if self.store.box(box_id) is None:
@@ -364,6 +367,7 @@ class Engine:
         return box
 
     def list_boxes(self) -> list[dict[str, Any]]:
+        self.store.refresh()
         return sorted(self.store.boxes().values(), key=lambda b: b["created_at"])
 
     def _record_point(self, box: dict[str, Any], point_id: str, *, kind: str, label: str = "") -> dict[str, Any]:
@@ -640,6 +644,7 @@ class Engine:
     # ------------------------------------------------------------- reconcile
     def orphans(self) -> list[dict[str, str]]:
         """Machines in the cluster labelled for a box that the store no longer has."""
+        self.store.refresh()
         known = {b["machine"] for b in self.store.boxes().values()}
         out: list[dict[str, str]] = []
         try:
