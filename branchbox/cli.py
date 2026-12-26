@@ -227,7 +227,26 @@ def cmd_orphans(engine: Engine, args: argparse.Namespace) -> int:
     return 0
 
 
+def _stats_text(values: list[float]) -> str:
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+    return f"n={len(ordered)}  min {ordered[0]:.1f}  median {median:.1f}  max {ordered[-1]:.1f} ms"
+
+
 def cmd_bench(engine: Engine, args: argparse.Namespace) -> int:
+    if args.parallel and args.parallel > 1:
+        res = engine.benchmark_parallel(boxes=args.parallel, rounds=args.rounds)
+        if args.json:
+            _print(res, True)
+            return 0
+        print(f"Branchbox parallel benchmark: {res['boxes']} boxes at the same time, {res['rounds']} round(s) each")
+        print(f"  create   {res['boxes']} boxes in parallel   wall {res['create_wall_ms']:8.1f} ms   per box: {_stats_text(res['create_ms'])}")
+        print(f"  run      {res['operations']} transactional commands in parallel   wall {res['run_wall_ms']:8.1f} ms   -> {res['ops_per_second']:.2f} ops/s")
+        print(f"           successful: {_stats_text(res['txn_ok_ms'])}")
+        print(f"           rolled back: {_stats_text(res['rollback_ms'])}")
+        print(f"  destroy  {res['boxes']} boxes in parallel   wall {res['destroy_wall_ms']:8.1f} ms")
+        return 0
     res = engine.benchmark(rounds=args.rounds)
     if args.json:
         _print(res, True)
@@ -237,6 +256,7 @@ def cmd_bench(engine: Engine, args: argparse.Namespace) -> int:
         if not values:
             continue
         print(f"  {key:<18} " + "  ".join(f"{v:8.1f} ms" for v in values))
+        print(f"  {'':<18} " + _stats_text(values))
     return 0
 
 
@@ -275,7 +295,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--timeout", type=float)
     r.add_argument("--env", action="append", metavar="K=V")
     r.add_argument("--label", default="")
-    r.add_argument("cmd", nargs=argparse.REMAINDER)
+    r.add_argument("cmd", nargs="*", help="the command; anything after '--' is passed through "
+                   "verbatim (so options like 'bb run bx --no-txn -- sh -c ...' work)")
     r.set_defaults(func=cmd_run)
 
     sn = sub.add_parser("snapshot", help="capture a named point of a box")
@@ -313,6 +334,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     b = sub.add_parser("bench", help="measure the primitives on this cluster")
     b.add_argument("--rounds", type=int, default=3)
+    b.add_argument("--parallel", type=int, default=0, metavar="N",
+                   help="run N boxes at the same time and report wall-clock throughput")
     b.set_defaults(func=cmd_bench)
 
     sv = sub.add_parser("serve", help="run the HTTP service and dashboard")
@@ -323,8 +346,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    # Everything after the first '--' is the command for `bb run`, passed
+    # through verbatim; the part before it is parsed as normal options, so
+    # `bb run <box> --no-txn -- sh -c ...` no longer swallows --no-txn into
+    # the command.
+    head, tail = raw, None
+    if "--" in raw:
+        cut = raw.index("--")
+        head, tail = raw[:cut], raw[cut + 1:]
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(head)
+    if tail is not None:
+        if getattr(args, "command", None) != "run":
+            parser.error("'--' is only used with 'bb run <box> -- <command...>'")
+        args.cmd = tail
     try:
         engine = _engine()
     except Exception as error:  # noqa: BLE001

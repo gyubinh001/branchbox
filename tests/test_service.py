@@ -99,3 +99,49 @@ def test_full_box_lifecycle_over_http(server):
     assert status == 404
     status, err = call(base, "POST", f"/v1/boxes/{child['id']}/run", {"cmd": []})
     assert status == 400 and "cmd" in err["error"]
+    status, err = call(base, "POST", "/v1/boxes", None)
+    assert status == 201  # an empty body is allowed for a box with a generated name
+
+
+def test_http_runs_on_different_boxes_overlap(server):
+    base, engine, cluster = server
+    _, a = call(base, "POST", "/v1/boxes", {"name": "a"})
+    _, b = call(base, "POST", "/v1/boxes", {"name": "b"})
+    barrier = threading.Barrier(2, timeout=5)
+    cluster.exec_hooks["echo both"] = lambda machine, command: barrier.wait()
+    results = {}
+
+    def go(key, box_id):
+        results[key] = call(base, "POST", f"/v1/boxes/{box_id}/run", {"cmd": ["echo", "both"]})
+
+    threads = [threading.Thread(target=go, args=("a", a["id"])),
+               threading.Thread(target=go, args=("b", b["id"]))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert results["a"][0] == 200 and results["a"][1]["exit_code"] == 0
+    assert results["b"][0] == 200 and results["b"][1]["exit_code"] == 0
+
+
+def test_http_errors_are_mapped_to_status_codes(server):
+    base, engine, cluster = server
+    status, _ = call(base, "GET", "/nope")
+    assert status == 404
+    status, box = call(base, "POST", "/v1/boxes", {"name": "e"})
+    box_id = box["id"]
+    status, _ = call(base, "POST", f"/v1/boxes/{box_id}", {})
+    assert status == 405
+    status, body = call(base, "POST", f"/v1/boxes/{box_id}/bogus", {})
+    assert status == 404 and "unknown action" in body["error"]
+    status, body = call(base, "POST", f"/v1/boxes/{box_id}/rewind", {"point": "pnt_nope"})
+    assert status == 400 and "timeline" in body["error"]
+    status, body = call(base, "GET", "/v1/boxes/nope")
+    assert status == 404
+    req = urllib.request.Request(base + f"/v1/boxes/{box_id}/run", data=b"not json", method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req)
+        raise AssertionError("expected a 400")
+    except urllib.error.HTTPError as error:
+        assert error.code == 400 and "not JSON" in json.loads(error.read())["error"]

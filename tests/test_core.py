@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from branchbox.core import Engine, BoxNotFound
+from branchbox.core import BranchboxError, BoxNotFound, Engine
 from branchbox.store import Store
 from tests.fake_virtax import FakeCluster
 
@@ -210,3 +210,99 @@ def test_store_sees_changes_written_by_another_process(cluster, tmp_path):
     # b was loaded before the box existed; a refresh picks it up
     assert b.get_box(box["id"])["name"] == "alpha"
     assert [x["id"] for x in b.list_boxes()] == [box["id"]]
+
+
+def test_rewind_rejects_a_point_that_is_not_on_the_timeline(cluster, engine):
+    box = engine.create_box(name="alpha")
+    other = engine.create_box(name="beta")
+    snap = engine.snapshot(other["id"], label="other")
+    with pytest.raises(BranchboxError, match="timeline"):
+        engine.rewind(box["id"], point_id=snap["point"]["id"])
+    # nothing was touched
+    assert engine.get_box(box["id"])["machine"] == box["machine"]
+
+
+def test_timeout_is_a_failure_and_rolls_back(cluster, engine):
+    box = engine.create_box(name="alpha")
+    old_machine = box["machine"]
+    cluster.exec_results["sleep 30"] = (None, "partial output")
+    res = engine.run(box["id"], ["sleep", "30"], timeout=0.5)
+    assert res["exit_code"] == 124
+    assert res["timed_out"] is True
+    assert res["rolled_back"] is True
+    rec = engine.get_box(box["id"])
+    assert rec["machine"] != old_machine
+    event = [e for e in rec["events"] if e["op"] == "run"][-1]
+    assert event["timed_out"] is True
+    assert "total_ms" in event["timings"]
+
+
+def test_signal_is_a_failure_and_rolls_back(cluster, engine):
+    box = engine.create_box(name="alpha")
+    cluster.exec_signals["kill me"] = "SIGKILL"
+    res = engine.run(box["id"], ["kill", "me"])
+    assert res["signal"] == "SIGKILL"
+    assert res["exit_code"] == 128
+    assert res["rolled_back"] is True
+
+
+def test_many_threads_asking_for_the_template_build_it_once(cluster, engine):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        points = list(pool.map(lambda _: engine.ensure_template()["point"], range(4)))
+    assert len(set(points)) == 1
+    assert sum(1 for call in cluster.calls if call[0] == "image.oci") == 1
+
+
+def test_operations_on_different_boxes_run_at_the_same_time(cluster, engine):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    a = engine.create_box(name="a")
+    b = engine.create_box(name="b")
+    barrier = threading.Barrier(2, timeout=5)
+    cluster.exec_hooks["echo both"] = lambda machine, command: barrier.wait()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ra = pool.submit(engine.run, a["id"], ["echo", "both"])
+        rb = pool.submit(engine.run, b["id"], ["echo", "both"])
+        assert ra.result(timeout=10)["exit_code"] == 0
+        assert rb.result(timeout=10)["exit_code"] == 0
+
+
+def test_operations_on_one_box_are_serialised(cluster, engine):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    box = engine.create_box(name="alpha")
+    state = {"active": 0, "max": 0}
+    guard = threading.Lock()
+
+    def hook(machine, command):
+        with guard:
+            state["active"] += 1
+            state["max"] = max(state["max"], state["active"])
+        time.sleep(0.05)
+        with guard:
+            state["active"] -= 1
+
+    cluster.exec_hooks["echo same"] = hook
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(engine.run, box["id"], ["echo", "same"]) for _ in range(2)]
+        for future in futures:
+            assert future.result(timeout=10)["exit_code"] == 0
+    assert state["max"] == 1
+
+
+def test_parallel_benchmark_measures_wall_time_and_cleans_up(cluster, engine):
+    res = engine.benchmark_parallel(boxes=3, rounds=2)
+    assert res["boxes"] == 3
+    assert res["operations"] == 9
+    assert len(res["create_ms"]) == 3
+    assert len(res["txn_ok_ms"]) == 6
+    assert len(res["rollback_ms"]) == 3
+    assert res["run_wall_ms"] > 0 and res["ops_per_second"] > 0
+    assert engine.list_boxes() == []
+    assert cluster.machines == {}
+    assert len(cluster.points) == 1  # only the template point is left

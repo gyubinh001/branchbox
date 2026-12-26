@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import os
 import secrets
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Any, Iterable, Sequence
 
@@ -95,6 +97,21 @@ class Engine:
         self.capture_retries = capture_retries
         self.metrics = Metrics()
         self._network_id: str | None = store.get_network()
+        # One lock per box: operations on the same box are serialised, boxes
+        # are independent of each other and run concurrently. The setup lock
+        # guards the once-only steps (network, template).
+        self._locks_guard = threading.Lock()
+        self._box_locks: dict[str, threading.RLock] = {}
+        self._setup_lock = threading.RLock()
+
+    def _box_guard(self, box_id: str) -> threading.RLock:
+        """The re-entrant lock for one box (created on first use)."""
+        with self._locks_guard:
+            lock = self._box_locks.get(box_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._box_locks[box_id] = lock
+            return lock
 
     # ------------------------------------------------------------------ helpers
     def _now(self) -> float:
@@ -108,6 +125,10 @@ class Engine:
         return net
 
     def _ensure_network(self) -> str:
+        with self._setup_lock:
+            return self._ensure_network_locked()
+
+    def _ensure_network_locked(self) -> str:
         existing = self.client.network.list(name=self.network_name)
         if existing:
             net_id = str(existing[0].id)
@@ -254,6 +275,10 @@ class Engine:
     # ----------------------------------------------------------------- template
     def ensure_template(self, *, rebuild: bool = False) -> dict[str, Any]:
         """Make sure the base point every box starts from exists."""
+        with self._setup_lock:
+            return self._ensure_template_locked(rebuild=rebuild)
+
+    def _ensure_template_locked(self, *, rebuild: bool = False) -> dict[str, Any]:
         self.store.refresh()
         tpl = self.store.get_template()
         if tpl and not rebuild:
@@ -456,7 +481,25 @@ class Engine:
         If it fails (non-zero exit, signal, timeout) the box is rewound to that
         point: a machine is started from it, the damaged machine is removed, and
         the caller learns ``rolled_back: true``.
+
+        Operations on one box are serialised (a per-box lock); different boxes
+        run concurrently.
         """
+        box = self._box(box_id)
+        with self._box_guard(box["id"]):
+            return self._run(box["id"], cmd, cwd=cwd, env=env, timeout=timeout, txn=txn, label=label)
+
+    def _run(
+        self,
+        box_id: str,
+        cmd: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout: float | None = None,
+        txn: bool = True,
+        label: str = "",
+    ) -> dict[str, Any]:
         box = self._box(box_id)
         if box.get("state") == "asleep":
             self.wake(box["id"])
@@ -490,6 +533,7 @@ class Engine:
             timings["rollback_fork"] = fork_timings
             self.metrics.inc("branchbox_rollbacks_total")
 
+        timings["total_ms"] = _ms(t_all)
         if txn:
             self._record_point(box, pre_point_id, kind="checkpoint", label=label)
         box["events"].append(
@@ -498,6 +542,8 @@ class Engine:
                 "at": self._now(),
                 "cmd": list(cmd),
                 "exit_code": result["exit_code"],
+                "signal": result["signal"],
+                "timed_out": result["timed_out"],
                 "rolled_back": rolled_back,
                 "txn": txn,
                 "timings": timings,
@@ -505,7 +551,6 @@ class Engine:
         )
         box["updated_at"] = self._now()
         self.store.put_box(box)
-        timings["total_ms"] = _ms(t_all)
         self.metrics.inc("branchbox_runs_total", result="rolled_back" if rolled_back else ("ok" if ok else "failed"))
         self.metrics.observe("branchbox_run_seconds", timings["total_ms"] / 1000.0)
 
@@ -524,6 +569,11 @@ class Engine:
 
     # ------------------------------------------------------------- snapshots
     def snapshot(self, box_id: str, *, label: str = "") -> dict[str, Any]:
+        box = self._box(box_id)
+        with self._box_guard(box["id"]):
+            return self._snapshot(box["id"], label=label)
+
+    def _snapshot(self, box_id: str, *, label: str = "") -> dict[str, Any]:
         box = self._box(box_id)
         if box.get("state") == "asleep":
             self.wake(box["id"])
@@ -548,6 +598,18 @@ class Engine:
         """Branch a box: a new box starting from this box's current state
         (captured as a point now) or from a point already on its timeline."""
         box = self._box(box_id)
+        with self._box_guard(box["id"]):
+            return self._fork_box(box["id"], name=name, from_point=from_point, note=note)
+
+    def _fork_box(
+        self,
+        box_id: str,
+        *,
+        name: str | None = None,
+        from_point: str | None = None,
+        note: str = "",
+    ) -> dict[str, Any]:
+        box = self._box(box_id)
         if from_point is None:
             if box.get("state") == "asleep":
                 self.wake(box["id"])
@@ -567,10 +629,17 @@ class Engine:
     def rewind(self, box_id: str, *, point_id: str | None = None) -> dict[str, Any]:
         """Put a box back to a point on its timeline (default: the latest one)."""
         box = self._box(box_id)
+        with self._box_guard(box["id"]):
+            return self._rewind(box["id"], point_id=point_id)
+
+    def _rewind(self, box_id: str, *, point_id: str | None = None) -> dict[str, Any]:
+        box = self._box(box_id)
         if point_id is None:
             if not box["points"]:
                 raise BranchboxError("box has no point to rewind to")
             point_id = box["points"][-1]["id"]
+        elif point_id not in {rec["id"] for rec in box.get("points", [])}:
+            raise BranchboxError(f"point {point_id!r} is not on box {box['id']}'s timeline")
         t0 = time.perf_counter()
         old_machine = box["machine"]
         new_machine, timings = self._fork_machine(point_id, box_id=box["id"], name=box["name"])
@@ -590,6 +659,11 @@ class Engine:
     # ---------------------------------------------------------- sleep / wake
     def sleep(self, box_id: str) -> dict[str, Any]:
         box = self._box(box_id)
+        with self._box_guard(box["id"]):
+            return self._sleep(box["id"])
+
+    def _sleep(self, box_id: str) -> dict[str, Any]:
+        box = self._box(box_id)
         t0 = time.perf_counter()
         arrival = self.client.machine.hibernate(box["machine"], wait=True)
         self._arrived(arrival)
@@ -602,6 +676,11 @@ class Engine:
         return {"box": box["id"], "state": "asleep", "ms": _ms(t0)}
 
     def wake(self, box_id: str) -> dict[str, Any]:
+        box = self._box(box_id)
+        with self._box_guard(box["id"]):
+            return self._wake(box["id"])
+
+    def _wake(self, box_id: str) -> dict[str, Any]:
         box = self._box(box_id)
         t0 = time.perf_counter()
         arrival = self.client.machine.wake(box["machine"], wait=True)
@@ -616,6 +695,11 @@ class Engine:
 
     # --------------------------------------------------------------- destroy
     def destroy(self, box_id: str, *, purge_points: bool = True) -> dict[str, Any]:
+        box = self._box(box_id)
+        with self._box_guard(box["id"]):
+            return self._destroy(box["id"], purge_points=purge_points)
+
+    def _destroy(self, box_id: str, *, purge_points: bool = True) -> dict[str, Any]:
         box = self._box(box_id)
         removed_points: list[str] = []
         self._stop_and_remove(box["machine"], disks="all")
@@ -694,3 +778,64 @@ class Engine:
         finally:
             self.destroy(box["id"])
         return results
+
+    def benchmark_parallel(self, boxes: int = 4, rounds: int = 1) -> dict[str, Any]:
+        """Run several boxes at the same time and measure wall-clock time.
+
+        Creates ``boxes`` boxes concurrently, then on every box runs ``rounds``
+        successful transactional commands and one failing command (rolled back),
+        all boxes in parallel. The result reports the wall time of each phase
+        next to the per-operation time each box saw.
+        """
+        if boxes < 2:
+            raise BranchboxError("a parallel benchmark needs at least 2 boxes")
+        self.ensure_template()
+        t0 = time.perf_counter()
+        with ThreadPoolExecutor(max_workers=boxes) as pool:
+            created = list(pool.map(
+                lambda i: self.create_box(name=f"bb-par-{i}", note="benchmark-parallel"),
+                range(boxes),
+            ))
+        create_wall = _ms(t0)
+        ids = [b["id"] for b in created]
+        create_ms = [ev["timings"]["total_ms"] for b in created
+                     for ev in b["events"] if ev["op"] == "create"]
+        ok_ms: list[float] = []
+        rollback_ms: list[float] = []
+        run_wall = 0.0
+        destroy_wall = 0.0
+
+        def work(i: int) -> tuple[list[float], list[float]]:
+            ok: list[float] = []
+            for _ in range(rounds):
+                res = self.run(ids[i], ["true"], label="bench-par-ok")
+                ok.append(res["timings"]["total_ms"])
+            bad = self.run(ids[i], ["sh", "-c", "echo boom > /tmp/boom; exit 3"], label="bench-par-bad")
+            return ok, [bad["timings"].get("rollback_ms", 0.0)]
+
+        try:
+            t0 = time.perf_counter()
+            with ThreadPoolExecutor(max_workers=boxes) as pool:
+                out = list(pool.map(work, range(boxes)))
+            run_wall = _ms(t0)
+            for ok, rb in out:
+                ok_ms.extend(ok)
+                rollback_ms.extend(rb)
+        finally:
+            t0 = time.perf_counter()
+            with ThreadPoolExecutor(max_workers=boxes) as pool:
+                list(pool.map(self.destroy, ids))
+            destroy_wall = _ms(t0)
+        operations = boxes * (rounds + 1)
+        return {
+            "boxes": boxes,
+            "rounds": rounds,
+            "create_wall_ms": create_wall,
+            "create_ms": create_ms,
+            "run_wall_ms": run_wall,
+            "txn_ok_ms": ok_ms,
+            "rollback_ms": rollback_ms,
+            "destroy_wall_ms": destroy_wall,
+            "operations": operations,
+            "ops_per_second": round(operations / (run_wall / 1000.0), 2) if run_wall > 0 else 0.0,
+        }

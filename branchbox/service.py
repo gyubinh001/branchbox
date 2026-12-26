@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import json
 import re
-import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -39,13 +38,16 @@ BOX_PATH = re.compile(r"^/v1/boxes/([A-Za-z0-9_\-]+)(?:/([a-z]+))?/?$")
 
 
 class BranchboxServer(ThreadingHTTPServer):
+    """One HTTP thread per request. Locking lives in the Engine: operations on
+    the same box are serialised by that box's lock, while different boxes are
+    served concurrently."""
+
     daemon_threads = True
     allow_reuse_address = True
 
     def __init__(self, address: tuple[str, int], engine: Engine):
         super().__init__(address, Handler)
         self.engine = engine
-        self.lock = threading.Lock()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -134,36 +136,36 @@ class Handler(BaseHTTPRequestHandler):
             box_id, action = match.group(1), match.group(2)
             if action is None:
                 return self._json(405, {"error": "method not allowed"})
-            with self.server.lock:
-                if action == "run":
-                    cmd = body.get("cmd")
-                    if isinstance(cmd, str):
-                        cmd = ["sh", "-lc", cmd]
-                    if not isinstance(cmd, list) or not cmd:
-                        raise BranchboxError('"cmd" must be a non-empty list, or a string for sh -lc')
-                    result = engine.run(
-                        box_id, [str(c) for c in cmd],
-                        cwd=body.get("cwd"), env=body.get("env"),
-                        timeout=body.get("timeout"),
-                        txn=bool(body.get("txn", True)),
-                        label=body.get("label", ""),
-                    )
-                elif action == "snapshot":
-                    result = engine.snapshot(box_id, label=body.get("label", ""))
-                elif action == "fork":
-                    result = engine.fork_box(box_id, name=body.get("name"),
-                                             from_point=body.get("from_point"),
-                                             note=body.get("note", ""))
-                elif action == "rewind":
-                    result = engine.rewind(box_id, point_id=body.get("point") or body.get("point_id"))
-                elif action == "sleep":
-                    result = engine.sleep(box_id)
-                elif action == "wake":
-                    result = engine.wake(box_id)
-                elif action == "destroy":
-                    result = engine.destroy(box_id)
-                else:
-                    return self._json(404, {"error": f"unknown action {action!r}"})
+            # The Engine takes the per-box lock; other boxes are not blocked.
+            if action == "run":
+                cmd = body.get("cmd")
+                if isinstance(cmd, str):
+                    cmd = ["sh", "-lc", cmd]
+                if not isinstance(cmd, list) or not cmd:
+                    raise BranchboxError('"cmd" must be a non-empty list, or a string for sh -lc')
+                result = engine.run(
+                    box_id, [str(c) for c in cmd],
+                    cwd=body.get("cwd"), env=body.get("env"),
+                    timeout=body.get("timeout"),
+                    txn=bool(body.get("txn", True)),
+                    label=body.get("label", ""),
+                )
+            elif action == "snapshot":
+                result = engine.snapshot(box_id, label=body.get("label", ""))
+            elif action == "fork":
+                result = engine.fork_box(box_id, name=body.get("name"),
+                                         from_point=body.get("from_point"),
+                                         note=body.get("note", ""))
+            elif action == "rewind":
+                result = engine.rewind(box_id, point_id=body.get("point") or body.get("point_id"))
+            elif action == "sleep":
+                result = engine.sleep(box_id)
+            elif action == "wake":
+                result = engine.wake(box_id)
+            elif action == "destroy":
+                result = engine.destroy(box_id)
+            else:
+                return self._json(404, {"error": f"unknown action {action!r}"})
             return self._json(200, result)
         except BoxNotFound as error:
             return self._json(404, {"error": str(error)})
@@ -181,8 +183,7 @@ class Handler(BaseHTTPRequestHandler):
             match = BOX_PATH.match(path)
             if not match or match.group(2):
                 return self._json(404, {"error": "not found"})
-            with self.server.lock:
-                return self._json(200, engine.destroy(match.group(1)))
+            return self._json(200, engine.destroy(match.group(1)))
         except BoxNotFound as error:
             return self._json(404, {"error": str(error)})
         except BranchboxError as error:

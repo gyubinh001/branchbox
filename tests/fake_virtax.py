@@ -15,11 +15,14 @@ import virtax
 
 
 class FakeCommand:
-    def __init__(self, code: int, output: str):
+    def __init__(self, code: int | None, output: str, signal: str | None = None):
         self._items: list[Any] = []
         if output:
             self._items.append(virtax.Output(bytes=output.encode()))
-        self._items.append(virtax.Exited(code=code))
+        if signal is not None:
+            self._items.append(virtax.Signalled(signal=signal))
+        elif code is not None:
+            self._items.append(virtax.Exited(code=code))
 
     def __enter__(self) -> "FakeCommand":
         return self
@@ -240,6 +243,13 @@ class _Inside:
         if machine not in c.machines:
             raise virtax.Missing(virtax.NoSuchMachine(machine=machine), "no such machine")
         key = " ".join(command)
+        hook = c.exec_hooks.get(key)
+        if hook is not None:
+            hook(machine, command)
+        if key in c.exec_signals:
+            code, output = None, ""
+            c.exec_log.append((machine, command, 128))
+            return FakeCommand(code, output, signal=c.exec_signals[key])
         code, output = c.exec_results.get(key, c.default_exec)
         c.exec_log.append((machine, command, code))
         return FakeCommand(code, output)
@@ -261,8 +271,10 @@ class FakeCluster:
         self.points: dict[str, dict] = {}
         self.networks: dict[str, dict] = {}
         self.fail_capture_conflicts = 0
-        self.exec_results: dict[str, tuple[int, str]] = {}
-        self.default_exec: tuple[int, str] = (0, "")
+        self.exec_results: dict[str, tuple[int | None, str]] = {}
+        self.default_exec: tuple[int | None, str] = (0, "")
+        self.exec_hooks: dict[str, Any] = {}
+        self.exec_signals: dict[str, str] = {}
         self.exec_log: list[tuple[str, list[str], int]] = []
         self.calls: list[tuple] = []
         self.image = _Image(self)

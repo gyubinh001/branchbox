@@ -113,11 +113,15 @@ class Store:
 
     def put_box(self, box: dict[str, Any]) -> None:
         with self.lock:
+            # Merge with whatever is on disk now, so a write to one box never
+            # drops a box another thread or another `bb` process just wrote.
+            self.refresh()
             self.boxes()[box["id"]] = box
             self._flush()
 
     def drop_box(self, box_id: str) -> dict[str, Any] | None:
         with self.lock:
+            self.refresh()
             gone = self.boxes().pop(box_id, None)
             if gone is not None:
                 self._flush()
