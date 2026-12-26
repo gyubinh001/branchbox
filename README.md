@@ -1,5 +1,7 @@
 # Branchbox
 
+[![CI](https://github.com/gyubinh001/branchbox/actions/workflows/ci.yml/badge.svg)](https://github.com/gyubinh001/branchbox/actions/workflows/ci.yml)
+
 **Branchable, transactional sandboxes for AI agents on [Virtax](https://virtax.dev).**
 
 Hackathon entry for the [Virtax Holiday Hackathon](https://virtax.dev/hackathon/) (Dec 21, 2026 – Jan 2, 2027).
@@ -92,7 +94,7 @@ Details that the code cares about (all documented Virtax behaviour):
 ### What is new during the hackathon
 
 Everything here: `branchbox/` (engine, store, HTTP service, dashboard, CLI,
-metrics), `tests/` (17 unit tests against an in-memory fake control plane),
+metrics), `tests/` (32 unit tests against an in-memory fake control plane),
 `scripts/`. No earlier code was used; the only dependencies are `virtax` (PyPI)
 and the Python standard library.
 
@@ -115,6 +117,7 @@ bb new alpha                           # a box from the template point
 bb run alpha -- sh -c 'echo hi > /tmp/a; cat /tmp/a'
 bb run alpha -- sh -c 'rm /tmp/a; exit 3'   # fails -> rolled back
 bb run alpha -- cat /tmp/a             # still there
+bb run alpha --no-txn -- sh -c 'exit 1'  # options go before '--'; nothing after it is touched
 bb snapshot alpha --label good
 bb fork alpha --name alpha-b           # branch from the current state
 bb ls
@@ -122,6 +125,7 @@ bb rewind alpha                        # back to the latest point
 bb sleep alpha && bb wake alpha
 bb destroy alpha-b && bb destroy alpha
 bb bench                               # measure this cluster's primitives
+bb bench --parallel 4                  # 4 boxes side by side: wall time + ops/s
 bb serve --port 8787                   # HTTP API + dashboard + /metrics
 ```
 
@@ -154,7 +158,7 @@ dashboard of every box and its timeline, `GET /metrics` is Prometheus text.
 
 ```
 branchbox/
-  core.py     Engine — every operation over Virtax (template, fork, run, snapshot, fork_box, rewind, sleep, wake, destroy, orphans, benchmark)
+  core.py     Engine — every operation over Virtax (template, fork, run, snapshot, fork_box, rewind, sleep, wake, destroy, orphans, benchmark, benchmark_parallel); one lock per box
   store.py    atomic JSON state (boxes, timelines, template, network), one RLock
   service.py  ThreadingHTTPServer JSON API (routes above), error mapping to 400/404/502
   dashboard.py single-file live dashboard served at /
@@ -162,8 +166,10 @@ branchbox/
   cli.py      `bb` command line
 tests/
   fake_virtax.py  in-memory stand-in for virtax.Client (machines, points, disks, networks, exec)
-  test_core.py    15 tests: template, fork, txn commit/rollback, non-transactional run, rewind, snapshot, fork lineage, sleep/wake, auto-wake, destroy/shared points, capture-conflict retry, restart, orphans, store refresh from another process
-  test_service.py 2 tests: dashboard/health, full lifecycle over HTTP + metrics
+  test_core.py    22 tests: template (built once when 4 threads ask), fork, txn commit/rollback, timeout and signal rollback, non-transactional run, rewind and its point-on-timeline check, snapshot, fork lineage, sleep/wake, auto-wake, destroy/shared points, capture-conflict retry, restart, orphans, store refresh from another process, other boxes running at the same time, one box serialised, parallel benchmark
+  test_service.py 4 tests: dashboard/health, full lifecycle over HTTP + metrics, two boxes running over HTTP at the same time, error mapping (400/404/405)
+  test_cli.py     4 tests: `bb run <box> [options] -- cmd` parsing, exit status, bench summary output
+  test_metrics.py 2 tests: Prometheus text (counters, gauges, histogram buckets), p50/p90 summary
 scripts/
   live_test.sh    the same lifecycle against a real Virtax cluster
 ```
@@ -176,12 +182,27 @@ timings for every operation (`create`, `run`, `snapshot`, `fork`, `rewind`,
 rename), so a crash never leaves half a document; `bb orphans` reconciles
 machines labelled `branchbox.box=…` that the store no longer knows.
 
+### Concurrency: one box at a time, many boxes at once
+
+`Engine` keeps a re-entrant lock per box. Operations on the same box (`run`,
+`snapshot`, `fork`, `rewind`, `sleep`, `wake`, `destroy`) are serialised, so
+two HTTP clients can never drive one box into a mixed state; different boxes
+do not wait for each other. The template and the network are created once
+under a setup lock even if several `bb new` calls arrive together, and the
+store merges with the file before every write so a write to one box never
+drops another box that a thread (or another `bb` process) just wrote.
+
+That is what lets an agent fan out: fork N boxes, run N candidate fixes at the
+same time, keep the one that passed. `bb bench --parallel N` measures exactly
+that — wall time for N boxes running transactional commands and rollbacks side
+by side, next to the per-operation time each box saw — and reports ops/s.
+
 ---
 
 ## Testing
 
 ```bash
-cd branchbox && python3 -m pytest -q            # 17 unit tests, no cluster needed
+cd branchbox && python3 -m pytest -q            # 32 unit tests, no cluster needed
 scripts/live_test.sh                              # end-to-end against VIRTAX_API / VIRTAX_API_KEY
 ```
 
@@ -200,11 +221,31 @@ cluster inside a boxd machine (1 vCPU / 4 GiB, nested KVM, kernel 6.18.0-boxd6)*
 | Step | Time |
 | --- | --- |
 | fork a new box from the template point (`new` / `fork`) | 86–208 ms (disk copy 3–5 ms, machine start 86–193 ms) |
-| capture a point (`snapshot` / pre-run checkpoint) | 144–187 ms |
-| transactional run, success (`capture` + `exec`) | 123–199 ms |
-| transactional run, failure → rollback (fork from checkpoint + remove damaged machine) | 187–199 ms (total ~356 ms) |
-| rewind to a point | 265–278 ms |
-| hibernate / wake | 194–264 ms / 89–241 ms |
+| capture a point (`snapshot` / pre-run checkpoint) | 137.8–187 ms |
+| transactional run, success (`capture` + `exec`) | 123–209 ms |
+| transactional run, failure → rollback (fork from checkpoint + remove damaged machine) | 187–233 ms (total ~356 ms) |
+| rewind to a point | 238–278 ms |
+| hibernate / wake | 194–277 ms / 89–241 ms |
+
+A second `bb bench --rounds 3` run on the same host landed inside every range
+(fork 89.4 ms, snapshot 137.8–149.6 ms, txn 161.4–208.7 ms, rollback 205.6–233.0 ms,
+rewind 238.3 ms, sleep 276.5 ms, wake 135.6 ms).
+
+### Many boxes at once (`bb bench --parallel N`)
+
+`bb bench --parallel 2 --rounds 1` on the same host — 2 boxes at the same time,
+4 transactional commands (2 committed, 2 rolled back):
+
+| Step | Wall time | Per box |
+| --- | --- | --- |
+| create 2 boxes in parallel | 162.5 ms | 137–160 ms |
+| 4 transactional commands in parallel | 1,199.8 ms → 3.33 ops/s | ok 444–575 ms, rollback 323–342 ms |
+| destroy 2 boxes in parallel | 250.7 ms | |
+
+The two boxes share the single vCPU of this host, so each command is slower than
+it is alone; what the parallel run shows is that they ran at the same time (one
+lock per box) and that a bigger host can fan out with the same command
+(`bb bench --parallel N`, reported as wall time and ops/s).
 
 (These numbers are dominated by control-plane round trips on a 1 vCPU nested
 host; a faster host and more vCPUs make them smaller. Nothing in Branchbox waits
@@ -215,7 +256,9 @@ on boot: every fork resumes the template point's memory.)
 ## Limitations and next steps
 
 * The HTTP service has no authentication (bind it to localhost or a private
-  network); one engine process owns the state file (a lock keeps it consistent).
+  network). One engine process owns the state file; other `bb` processes see
+  its writes (the store refreshes by mtime, and a write merges with the file
+  first, so boxes do not clobber each other).
 * A fork keeps the source's memory, so the template image should not carry
   per-machine identity (`/etc/machine-id` is shared by forks — a guest service
   with the `after-start-from-point` hook is the Virtax-native place to renew it).

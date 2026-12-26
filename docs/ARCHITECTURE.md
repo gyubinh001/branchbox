@@ -110,7 +110,25 @@ worker with room.
 
 `service.py` is a `ThreadingHTTPServer` whose only job is to call the Engine
 and map errors: `BranchboxError` → 400, `BoxNotFound` → 404, `virtax.VirtaxError`
-→ 502 with its class. A single lock serialises mutating requests. `GET /` is a
-single-file dashboard that polls `GET /v1/boxes` every 3 s and posts to the
-`/run`, `/snapshot`, `/fork`, `/rewind`, `/sleep`, `/wake`, `/destroy` routes.
+→ 502 with its class. It holds no lock of its own. `GET /` is a single-file
+dashboard that polls `GET /v1/boxes` every 3 s and posts to the `/run`,
+`/snapshot`, `/fork`, `/rewind`, `/sleep`, `/wake`, `/destroy` routes.
 `GET /metrics` renders counters and histograms in Prometheus text format.
+
+## Concurrency
+
+* **Per box.** The Engine has one re-entrant lock per box id
+  (`Engine._box_guard`). Every mutating operation — `run`, `snapshot`,
+  `fork_box`, `rewind`, `sleep`, `wake`, `destroy` — takes that box's lock, so
+  two requests for one box are serialised while requests for different boxes
+  run at the same time. `wake` is called from inside `run`/`snapshot`/`fork_box`
+  under the same lock, which is why it is an RLock.
+* **Once only.** `ensure_template()` and `_ensure_network()` take a separate
+  setup lock and re-check the store inside it, so N concurrent `bb new` / HTTP
+  `POST /v1/boxes` calls build one template (one `image.oci`, one capture).
+* **State.** `Store.put_box` / `drop_box` refresh from the file before writing
+  and flush atomically (temp file → fsync → rename), so a write to one box never
+  drops another box that a thread or another `bb` process just wrote.
+* **What it is for.** `bb bench --parallel N` forks N boxes, runs a successful
+  transactional command and a failing one (rolled back) on every box at the
+  same time, and reports wall time and ops/s next to each box's own timings.
