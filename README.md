@@ -13,8 +13,7 @@ garbage behind — and the sandbox is poisoned: retrying means starting a fresh
 machine and rebuilding its state. And trying two fixes in parallel means two
 full environments.
 
-**Demo video (1:41): https://youtu.be/8pkXXd5nZAU (unlisted) — also in the repo: [`docs/demo.mp4`](docs/demo.mp4)** — a terminal replay of a real run on the
-hackathon cluster, plus the live dashboard and how each step maps to Virtax.
+**Demo video (2:26, v3): https://youtu.be/te0DXPHoepg — also in the repo: [`docs/demo.mp4`](docs/demo.mp4)** — recorded on the 8 vCPU / 32 GiB cluster: `scripts/live_test.sh` (transactional run, failure → rollback, state after rollback, fork, rewind), `bb bench --rounds 3`, `bb bench --parallel 4` (11.85 ops/s) and `--parallel 8` (10.72 ops/s), 32 unit tests, and the CI runs. The first recording (1:41, 1 vCPU host) is https://youtu.be/8pkXXd5nZAU (unlisted).
 
 ![Branchbox dashboard](docs/dashboard.png)
 
