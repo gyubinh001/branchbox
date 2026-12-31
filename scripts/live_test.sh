@@ -1,6 +1,6 @@
 #!/bin/bash
 # End-to-end test of Branchbox against a real Virtax cluster.
-# Needs: bb on PATH (pip install ./branchbox), jq, VIRTAX_API and VIRTAX_API_KEY.
+# Needs: bb on PATH (pip install . from the repository root), jq, VIRTAX_API and VIRTAX_API_KEY.
 set -uo pipefail
 
 fail() { echo "FAIL: $*" >&2; exit 1; }

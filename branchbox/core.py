@@ -17,13 +17,12 @@ never leave a sandbox half-broken.
 
 from __future__ import annotations
 
-import os
 import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from typing import Any, Iterable, Sequence
+from typing import Any, Sequence
 
 import virtax
 
@@ -752,7 +751,7 @@ class Engine:
     # ------------------------------------------------------------- benchmark
     def benchmark(self, rounds: int = 3) -> dict[str, Any]:
         """Measure the primitives Branchbox leans on, on this cluster."""
-        tpl = self.ensure_template()
+        self.ensure_template()
         box = self.create_box(name="bb-bench", note="benchmark")
         results: dict[str, Any] = {"create_fork_ms": [], "snapshot_ms": [], "txn_exec_ms": [],
                                     "rollback_ms": [], "sleep_ms": [], "wake_ms": [], "rewind_ms": []}

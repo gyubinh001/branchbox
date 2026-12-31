@@ -5,7 +5,7 @@
 **Branchable, transactional sandboxes for AI agents on [Virtax](https://virtax.dev).**
 
 Hackathon entry for the [Virtax Holiday Hackathon](https://virtax.dev/hackathon/) (Dec 21, 2026 – Jan 2, 2027).
-Everything in this repository was written during the hackathon (Dec 26, 2026).
+Everything in this repository was written during the hackathon (Dec 26–27, 2026).
 
 An AI coding agent runs shell commands in a sandbox. A step fails halfway — a broken
 `rm -rf`, a half-finished `npm install`, a test run that times out after leaving
@@ -107,7 +107,8 @@ Python 3.10+, and a `vx` API key.
 
 ```bash
 # on the cluster host (or anywhere the control API is reachable)
-pip install virtax ./branchbox
+git clone https://github.com/gyubinh001/branchbox && cd branchbox
+pip install virtax .
 export VIRTAX_API=10.0.0.5            # control node IP (:7400) or https://api.example.com
 export VIRTAX_API_KEY=$(cat .virtax-state/api-key)   # from virtax-install
 
@@ -124,7 +125,7 @@ bb rewind alpha                        # back to the latest point
 bb sleep alpha && bb wake alpha
 bb destroy alpha-b && bb destroy alpha
 bb bench                               # measure this cluster's primitives
-bb bench --parallel 4                  # 4 boxes side by side: wall time + ops/s
+bb bench --parallel 4                  # 4 boxes side by side (needs room for 4): wall time + ops/s
 bb serve --port 8787                   # HTTP API + dashboard + /metrics
 ```
 
@@ -200,9 +201,11 @@ by side, next to the per-operation time each box saw — and reports ops/s.
 
 ## Testing
 
+From the repository root (the cloned `branchbox` directory):
+
 ```bash
-cd branchbox && python3 -m pytest -q            # 32 unit tests, no cluster needed
-scripts/live_test.sh                              # end-to-end against VIRTAX_API / VIRTAX_API_KEY
+python3 -m pytest -q            # 32 unit tests, no cluster needed (pytest>=8: pip install -e ".[dev]")
+scripts/live_test.sh            # end-to-end against VIRTAX_API / VIRTAX_API_KEY (needs jq and bb on PATH)
 ```
 
 `live_test.sh` runs the whole lifecycle on a real cluster: template, new box,
